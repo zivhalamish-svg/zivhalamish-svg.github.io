@@ -625,16 +625,39 @@ const SEED={
   tasks:[{id:7,name:'לתאם רופא שיניים',done:false,who:'שני'},{id:8,name:'לחדש ביטוח רכב',done:false,who:'זיו'}],
   rems:[{id:10,name:'תרופות לכלב — כל שישי',by:'שני'}],msgs:[],log:[]};
 
-async function sendPush(msg,target){
+// ---- push notifications (ntfy) ----
+// Each person has an own topic, so the sender doesn't get their own notification.
+const PUSH_BASE='https://ntfy.sh/habayit-ziv-shani-236691';
+function topicFor(u){return PUSH_BASE+'-'+(u==='שני'?'shani':'ziv');}
+function otherOf(u){return u==='זיו'?'שני':'זיו';}
+async function pushTo(user,msg,extraHeaders){
   try{
-    const res=await fetch('https://ntfy.sh/habayit-ziv-shani-236691',{
-      method:'POST',
-      headers:{'Title':'Habayit Shelanu','Content-Type':'text/plain; charset=utf-8'},
-      body:'🏠 '+msg
+    const res=await fetch(topicFor(user),{
+      method:'POST',keepalive:true,
+      headers:Object.assign({'Title':'Habayit Shelanu','Content-Type':'text/plain; charset=utf-8'},extraHeaders||{}),
+      body:msg
     });
-    console.log('Push sent, status:',res.status);
-  }catch(e){console.log('Push error:',e);}
+    console.log('Push sent to',user,'status:',res.status);
+    return res;
+  }catch(e){console.log('Push error:',e);return null;}
 }
+async function sendPush(msg){return pushTo(otherOf(me),'🏠 '+msg);}
+
+// shopping items are grouped: one notification for items added within 15 seconds
+let shopBatch=null;
+function queueShopPush(name,listName){
+  if(!shopBatch)shopBatch={names:[],list:listName,t:null};
+  shopBatch.names.push(name);shopBatch.list=listName;
+  clearTimeout(shopBatch.t);shopBatch.t=setTimeout(flushShopPush,15000);
+}
+function flushShopPush(){
+  if(!shopBatch||!me)return;const b=shopBatch;shopBatch=null;clearTimeout(b.t);
+  const n=b.names.length;
+  const what=n===1?`"${b.names[0]}"`:n<=4?b.names.join(', '):`${n} פריטים: ${b.names.slice(0,3).join(', ')} ועוד`;
+  pushTo(otherOf(me),`🛒 ${me} ${me==='שני'?'הוסיפה':'הוסיף'} ${what} ל"${b.list}"`);
+}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushShopPush();});
+window.addEventListener('pagehide',flushShopPush);
 
 function notifySection(section){
   const other=me==='זיו'?'שני':'זיו';
@@ -872,6 +895,7 @@ function addShop(){
   const cat=catForItem(name);
   l.items.unshift({id:uid++,text:name,qty,note,done:false,by:me,cat});
   addLog(`${me} הוסיפ${suf(me)} "${name}"${qty>1?` ×${qty}`:''}${note?` (${note})`:''} ל"${l.name}"`);
+  queueShopPush(`${name}${qty>1?` ×${qty}`:''}`,l.name);
   inp.value='';document.getElementById('suggestions').style.display='none';
   saveShopLists();renderShop();
 }
@@ -1164,6 +1188,7 @@ async function addEv(){
   const d=parseD(ds);
   const recLabel=recMap[selRecVal]?` 🔁 ${recMap[selRecVal]}`:'';
   addLog(`${me} הוסיפ${suf(me)} אירוע: "${name}"${d?` ב${d.getDate()} ב${MN[d.getMonth()]}`:''} (${whoMap[selEvWhoVal]})${recLabel}`);
+  pushTo(otherOf(me),`📅 ${me} ${me==='שני'?'הוסיפה':'הוסיף'} אירוע: "${name}"${d?` ב-${d.getDate()} ב${MN[d.getMonth()]}`:''}`);
   if(d){calYear=d.getFullYear();calMonth=d.getMonth();selectedDay=d.getDate();}
   renderEv();closeEvForm();save('evs');
 }
@@ -1182,7 +1207,7 @@ function renderTask(){
     <button class="more" onclick="rowMenu('task',${t.id})" aria-label="אפשרויות">${ic('dots')}</button>
   </div>`).join(''):'<div class="empty">אין משימות</div>';}
 
-function addTask(){const inp=document.getElementById('tski'),t=inp.value.trim();if(!t)return;state.tasks.unshift({id:uid++,name:t,done:false,who:me});renderTask();addLog(`${me} הוסיפ${suf(me)} משימה: "${t}"`);inp.value='';save('tasks');}
+function addTask(){const inp=document.getElementById('tski'),t=inp.value.trim();if(!t)return;state.tasks.unshift({id:uid++,name:t,done:false,who:me});renderTask();addLog(`${me} הוסיפ${suf(me)} משימה: "${t}"`);pushTo(otherOf(me),`✅ ${me} ${me==='שני'?'הוסיפה':'הוסיף'} משימה: "${t}"`);inp.value='';save('tasks');}
 function togTask(id){const t=state.tasks.find(x=>x.id===id);if(!t)return;t.done=!t.done;if(t.done)addLog(`${me} סיימ${suf(me)} משימה: "${t.name}" ✓`);renderTask();save('tasks');}
 function cycleWho(id){const t=state.tasks.find(x=>x.id===id);if(!t)return;const o=['זיו','שני','שניהם'];t.who=o[(o.indexOf(t.who)+1)%o.length];addLog(`${me} שינ${me==='שני'?'תה':''} אחראי ל"${t.name}": ${t.who}`);renderTask();save('tasks');}
 function delTask(id){const t=state.tasks.find(x=>x.id===id);if(t)addLog(`${me} מח${suf(me)} משימה: "${t.name}"`);state.tasks=state.tasks.filter(x=>x.id!==id);renderTask();save('tasks');}
@@ -1263,20 +1288,13 @@ async function scheduleNotif(text,dateStr2,timeStr2,excludeUser){
   if(!dateStr2||!timeStr2)return null;
   const d=new Date(`${dateStr2}T${timeStr2}:00+03:00`);
   const unixTime=Math.floor(d.getTime()/1000);
-  try{
-    const res=await fetch('https://ntfy.sh/habayit-ziv-shani-236691',{
-      method:'POST',
-      headers:{
-        'Title':'Habayit Shelanu',
-        'Content-Type':'text/plain; charset=utf-8',
-        'At':String(unixTime)
-      },
-      body:`🔔 תזכורת: ${text}`
-    });
-    const data=await res.json();
-    console.log('Scheduled:',data);
-    return data.id;
-  }catch(e){console.log('Schedule error:',e);return null;}
+  const targets=['זיו','שני'].filter(u=>u!==excludeUser);
+  let id=null;
+  for(const u of targets){
+    const res=await pushTo(u,`🔔 תזכורת: ${text}`,{'At':String(unixTime)});
+    try{if(res&&!id){const data=await res.json();id=data.id;}}catch(e){}
+  }
+  return id;
 }
 
 async function addRem(){
@@ -1290,6 +1308,7 @@ async function addRem(){
   state.rems.unshift({id:uid++,name:t,dateStr,timeStr,who:selRemWhoVal,by:me,notifId});
   renderRem();
   addLog(`${me} הוסיפ${suf(me)} תזכורת${dateStr?' ל'+fmtDateHeb2(dateStr):''}: "${t}" (${whoLabels[selRemWhoVal]})`);
+  if(selRemWhoVal!=='me')pushTo(other,`🔔 ${me} ${me==='שני'?'הוסיפה':'הוסיף'} תזכורת: "${t}"`);
   closeRemForm();save('rems');
 }
 
@@ -1315,7 +1334,7 @@ function fmtT(t){const d=new Date(t);return d.getHours().toString().padStart(2,'
 function sameDay(a,b){return new Date(a).toDateString()===new Date(b).toDateString();}
 function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
 function renderMsgs(){const f=document.getElementById('msgfeed');if(!state.msgs.length){f.innerHTML='<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:#8A87A3;font-size:17px;padding:40px;text-align:center"><div style="font-size:52px">💌</div><p>עדיין אין הודעות</p><p style="font-size:14px">כתוב/י משהו אישי לצד השני</p></div>';return;}let h='';state.msgs.forEach((m,i)=>{const mine=m.from===me,prev=state.msgs[i-1];if(!prev||!sameDay(prev.t,m.t)){const d=new Date(m.t);h+=`<div class="day-sep">— ${d.getDate()} ב${MN[d.getMonth()]} —</div>`;}h+=`<div class="bwrp ${mine?'mine':'theirs'}"><div class="bubble ${mine?'mine':'theirs'}">${esc(m.text)}</div><div class="bmeta">${mine?'':m.from+' · '}${fmtT(m.t)}</div></div>`;});f.innerHTML=h;f.scrollTop=f.scrollHeight;}
-function sendMsg(){const inp=document.getElementById('msgi'),t=inp.value.trim();if(!t)return;const other=me==='זיו'?'שני':'זיו';state.msgs.push({id:uid++,from:me,text:t,t:Date.now()});renderMsgs();addLog(`${me} שלח${suf(me)} הודעה אישית ל${other} 💌`);inp.value='';inp.style.height='';document.getElementById('msgsend').disabled=true;save('msgs');}
+function sendMsg(){const inp=document.getElementById('msgi'),t=inp.value.trim();if(!t)return;const other=me==='זיו'?'שני':'זיו';state.msgs.push({id:uid++,from:me,text:t,t:Date.now()});renderMsgs();addLog(`${me} שלח${suf(me)} הודעה אישית ל${other} 💌`);pushTo(other,`💌 ${me} שלח${suf(me)} לך הודעה`);inp.value='';inp.style.height='';document.getElementById('msgsend').disabled=true;save('msgs');}
 function autoR(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,110)+'px';document.getElementById('msgsend').disabled=!el.value.trim();}
 function msgKey(e){if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendMsg();}}
 
